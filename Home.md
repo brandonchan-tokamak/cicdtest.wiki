@@ -1,4 +1,4 @@
-### 5. Requirements.txt Management
+### Requirements.txt Management
 
 Keep your `requirements.txt` updated with pinned versions for reproducibility:
 
@@ -44,7 +44,7 @@ robotframework-pabot==2.16.0
 - Each suite runs in parallel
 - Results are automatically merged
 
-### 6. Multiple Test Stages
+### Multiple Test Stages
 
 Run different test types in separate stages:
 
@@ -88,7 +88,7 @@ jobs:
 
 ## Overview
 
-This guide will help you set up Continuous Integration and Continuous Deployment (CI/CD) for Robot Framework tests in your repository using GitHub Actions.
+This guide will help you set up Continuous Integration and Continuous Deployment (CI/CD) for Robot Framework tests in your repository using GitHub Actions with Docker.
 
 ## Table of Contents
 
@@ -100,7 +100,9 @@ This guide will help you set up Continuous Integration and Continuous Deployment
 6. [Best Practices](#best-practices)
 7. [Troubleshooting](#troubleshooting)
 
-## Prerequisites
+---
+
+## 1. Prerequisites
 
 Before implementing CI/CD for Robot Framework, ensure you have:
 
@@ -111,21 +113,31 @@ Before implementing CI/CD for Robot Framework, ensure you have:
 
 ## Project Structure
 
-Based on your repository, here's the recommended structure:
+Based on your repository, here's the current structure:
 
 ```
 cicdtest/
 ├── .github/
 │   └── workflows/
-│       └── robot-tests.yml
+│       └── main.yml              # Your GitHub Actions workflow
 ├── cicdtestrobotfw/
-│   └── (your test files)
-├── requirements.txt
-├── dockerfile (optional)
+│   ├── regression/               # Your test suites
+│   │   └── *.robot              # Robot Framework test files
+│   └── results/                  # Test output directory (auto-generated)
+│       ├── report.html
+│       ├── log.html
+│       └── output.xml
+├── dockerfile                    # Docker configuration
+├── requirements.txt              # Python dependencies
+├── index.html                    # Local HTML file for testing
+├── style.css                     # Supporting files
+├── script.js
 └── README.md
 ```
 
-## Setting Up GitHub Actions
+---
+
+## 2. Setting Up GitHub Actions
 
 ### Step 1: Create Workflow Directory
 
@@ -252,7 +264,9 @@ CMD ["bash"]
 - ✅ Chrome automatically includes ChromeDriver in newer versions
 - ✅ Cleanup commands reduce final image size
 
-## Configuration Options
+---
+
+## 3. Configuration Options
 
 ### Trigger Events
 
@@ -360,7 +374,9 @@ docker run --rm \
   robot-tests:${{ github.sha }}
 ```
 
-## Viewing Test Results
+---
+
+## 4. Viewing Test Results
 
 ### Accessing Reports
 
@@ -417,9 +433,11 @@ By default, GitHub Actions keeps artifacts for 90 days. To customize:
     retention-days: 30  # Keep for 30 days
 ```
 
-## Best Practices
+---
 
-### 1. Dockerfile Optimization
+## 5. Best Practices
+
+### Dockerfile Optimization
 
 Your current Dockerfile is already well-optimized! Here are some additional improvements you can consider:
 
@@ -483,7 +501,7 @@ CMD ["bash"]
 - Leverages Docker layer caching by copying requirements.txt first
 - Flexible CMD allows workflow to execute custom commands
 
-### 2. Test Organization with Tags
+### Test Organization with Tags
 
 Structure your tests with tags to control execution in CI/CD:
 
@@ -532,7 +550,7 @@ robot --include criticalORsmoke --variable BROWSER:headlesschrome --outputdir re
 robot --exclude ui --variable BROWSER:headlesschrome --outputdir results regression/
 ```
 
-### 3. Environment Variables and Secrets
+### Environment Variables and Secrets
 
 Use GitHub Secrets for sensitive data in your Docker-based workflow:
 
@@ -589,7 +607,7 @@ Login Test
     Close Browser
 ```
 
-### 4. Notifications on Test Failure
+### Notifications on Test Failure
 
 Add Slack notifications to your workflow:
 
@@ -666,63 +684,158 @@ jobs:
       # ... test steps
 ```
 
-## Troubleshooting
+---
+
+## 6. Troubleshooting
 
 ### Common Issues
 
-**Issue: Tests timeout**
-```yaml
-- name: Run tests
-  timeout-minutes: 30  # Add timeout
-  run: robot cicdtestrobotfw/
-```
+**Issue 1: Tests timeout in Docker**
 
-**Issue: Browser not found**
 ```yaml
-- name: Install Chrome
+# Add timeout to prevent hanging
+- name: Run tests in Docker container
+  timeout-minutes: 30
   run: |
-    wget -q -O - https://dl-ssl.google.com/linux/linux_signing_key.pub | sudo apt-key add -
-    sudo sh -c 'echo "deb [arch=amd64] http://dl.google.com/linux/chrome/deb/ stable main" >> /etc/apt/sources.list.d/google.list'
-    sudo apt-get update
-    sudo apt-get install google-chrome-stable
+    docker run --rm \
+      -v ${{ github.workspace }}:/workspace \
+      --network host \
+      --shm-size=2gb \
+      robot-tests:${{ github.sha }} \
+      bash -c "
+        python -m http.server 8000 &
+        sleep 3
+        cd cicdtestrobotfw
+        robot --variable BROWSER:headlesschrome \
+              --outputdir results regression/
+      "
 ```
 
-**Issue: Dependencies conflict**
+**Issue 2: Chrome crashes with "DevToolsActivePort file doesn't exist"**
+
+Your Dockerfile already handles this well, but if you still encounter issues, ensure `--shm-size=2gb` is set in your Docker run command (already configured in your workflow).
+
+**Issue 3: Cannot access localhost:8000 from tests**
+
+Your workflow uses `--network host` which should work. If issues persist, try:
+
 ```bash
-pip install --upgrade pip setuptools wheel
-pip install -r requirements.txt --no-cache-dir
+# Check if server is running
+docker run --rm \
+  -v ${{ github.workspace }}:/workspace \
+  --network host \
+  --shm-size=2gb \
+  robot-tests:${{ github.sha }} \
+  bash -c "
+    python -m http.server 8000 &
+    sleep 5
+    curl http://localhost:8000 || echo 'Server not accessible'
+    cd cicdtestrobotfw
+    robot --variable BROWSER:headlesschrome --outputdir results regression/
+  "
 ```
 
-**Issue: Headless browser failures**
+**Issue 4: Docker build fails**
 
-Ensure proper browser options in your test:
+```bash
+# Clear Docker cache and rebuild
+docker system prune -a
+docker build --no-cache -t robot-tests:latest .
+```
+
+**Issue 5: Requirements installation fails**
+
+Update your Dockerfile to handle pip upgrade:
+
+```dockerfile
+COPY requirements.txt .
+RUN pip install --upgrade pip setuptools wheel \
+    && pip install --no-cache-dir -r requirements.txt
+```
+
+**Issue 6: Tests fail only in CI, work locally**
+
+Add debug output to your workflow:
+
+```yaml
+- name: Run tests in Docker container
+  run: |
+    docker run --rm \
+      -v ${{ github.workspace }}:/workspace \
+      --network host \
+      --shm-size=2gb \
+      robot-tests:${{ github.sha }} \
+      bash -c "
+        # Debug information
+        echo '=== Environment Info ==='
+        python --version
+        google-chrome --version
+        pip list | grep robot
+        
+        # Start server
+        python -m http.server 8000 &
+        sleep 3
+        
+        # Run tests with debug log
+        cd cicdtestrobotfw
+        robot --loglevel DEBUG \
+              --variable BROWSER:headlesschrome \
+              --outputdir results regression/
+      "
+```
+
+**Issue 7: Browser options not working properly**
+
+Ensure your Robot Framework tests use proper Chrome options:
 
 ```robot
 *** Settings ***
 Library    SeleniumLibrary
 
-*** Variables ***
-${BROWSER}    headlesschrome
-
 *** Keywords ***
-Open Browser To Login Page
+Open Chrome Browser
+    [Arguments]    ${url}
     ${chrome_options}=    Evaluate    sys.modules['selenium.webdriver'].ChromeOptions()    sys, selenium.webdriver
+    Call Method    ${chrome_options}    add_argument    --headless
     Call Method    ${chrome_options}    add_argument    --no-sandbox
     Call Method    ${chrome_options}    add_argument    --disable-dev-shm-usage
+    Call Method    ${chrome_options}    add_argument    --disable-gpu
     Create Webdriver    Chrome    options=${chrome_options}
+    Go To    ${url}
 ```
 
-### Debug Mode
+Or use the simpler approach with SeleniumLibrary's built-in headless Chrome:
 
-Enable debug logging for troubleshooting:
+```robot
+*** Test Cases ***
+Simple Test
+    Open Browser    http://localhost:8000    headlesschrome
+    # Your test steps
+    Close Browser
+```
+
+**Issue 8: Results not uploaded**
+
+Your workflow already has `if: always()` which ensures uploads happen even on failure. If artifacts are missing:
 
 ```yaml
-- name: Run tests with debug
+- name: Debug results directory
+  if: always()
   run: |
-    robot --loglevel DEBUG \
-          --debugfile debug.txt \
-          cicdtestrobotfw/
+    echo "=== Checking results directory ==="
+    ls -la cicdtestrobotfw/results/ || echo "Results directory not found"
+    find . -name "*.html" -o -name "output.xml"
+
+- name: Upload test results
+  uses: actions/upload-artifact@v4
+  if: always()
+  with:
+    name: robot-test-${{ steps.date.outputs.TODAY }}
+    path: cicdtestrobotfw/results/
+    if-no-files-found: warn
 ```
+
+---
 
 ## Additional Resources
 
