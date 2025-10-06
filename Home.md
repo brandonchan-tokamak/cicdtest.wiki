@@ -1,4 +1,90 @@
-# CI/CD Robot Framework Implementation Guide
+### 5. Requirements.txt Management
+
+Keep your `requirements.txt` updated with pinned versions for reproducibility:
+
+```txt
+robotframework==6.1.1
+robotframework-seleniumlibrary==6.1.0
+selenium==4.15.0
+```
+
+**To update to latest versions:**
+```bash
+pip install --upgrade robotframework robotframework-seleniumlibrary selenium
+pip freeze > requirements.txt
+```
+
+**For parallel execution, add:**
+```txt
+robotframework-pabot==2.16.0
+```
+
+**Then update your workflow:**
+
+```yaml
+- name: Run tests in Docker container
+  run: |
+    docker run --rm \
+      -v ${{ github.workspace }}:/workspace \
+      --network host \
+      --shm-size=2gb \
+      robot-tests:${{ github.sha }} \
+      bash -c "
+        python -m http.server 8000 &
+        sleep 3
+        cd cicdtestrobotfw
+        pabot --processes 4 \
+              --variable BROWSER:headlesschrome \
+              --outputdir results regression/
+      "
+```
+
+**Benefits of pabot:**
+- 4x faster execution (with 4 processes)
+- Each suite runs in parallel
+- Results are automatically merged
+
+### 6. Multiple Test Stages
+
+Run different test types in separate stages:
+
+```yaml
+jobs:
+  smoke-tests:
+    runs-on: ubuntu-latest
+    steps:
+      # ... checkout and build
+      - name: Run smoke tests
+        run: |
+          docker run --rm \
+            -v ${{ github.workspace }}:/workspace \
+            --network host --shm-size=2gb \
+            robot-tests:${{ github.sha }} \
+            bash -c "
+              python -m http.server 8000 &
+              sleep 3
+              cd cicdtestrobotfw
+              robot --include smoke --outputdir results regression/
+            "
+
+  regression-tests:
+    needs: smoke-tests
+    runs-on: ubuntu-latest
+    steps:
+      # ... checkout and build
+      - name: Run regression tests
+        run: |
+          docker run --rm \
+            -v ${{ github.workspace }}:/workspace \
+            --network host --shm-size=2gb \
+            robot-tests:${{ github.sha }} \
+            bash -c "
+              python -m http.server 8000 &
+              sleep 3
+              cd cicdtestrobotfw
+              robot --exclude smoke --outputdir results regression/
+            "
+```# CI/CD Robot Framework Implementation Guide
 
 ## Overview
 
@@ -6,13 +92,13 @@ This guide will help you set up Continuous Integration and Continuous Deployment
 
 ## Table of Contents
 
-1. [[Prerequisites](https://claude.ai/chat/8c8711ff-8641-487d-b005-93bd1f13b96e#prerequisites)](#prerequisites)
-2. [[Project Structure](https://claude.ai/chat/8c8711ff-8641-487d-b005-93bd1f13b96e#project-structure)](#project-structure)
-3. [[Setting Up GitHub Actions](https://claude.ai/chat/8c8711ff-8641-487d-b005-93bd1f13b96e#setting-up-github-actions)](#setting-up-github-actions)
-4. [[Configuration Options](https://claude.ai/chat/8c8711ff-8641-487d-b005-93bd1f13b96e#configuration-options)](#configuration-options)
-5. [[Viewing Test Results](https://claude.ai/chat/8c8711ff-8641-487d-b005-93bd1f13b96e#viewing-test-results)](#viewing-test-results)
-6. [[Best Practices](https://claude.ai/chat/8c8711ff-8641-487d-b005-93bd1f13b96e#best-practices)](#best-practices)
-7. [[Troubleshooting](https://claude.ai/chat/8c8711ff-8641-487d-b005-93bd1f13b96e#troubleshooting)](#troubleshooting)
+1. [Prerequisites](#prerequisites)
+2. [Project Structure](#project-structure)
+3. [Setting Up GitHub Actions](#setting-up-github-actions)
+4. [Configuration Options](#configuration-options)
+5. [Viewing Test Results](#viewing-test-results)
+6. [Best Practices](#best-practices)
+7. [Troubleshooting](#troubleshooting)
 
 ## Prerequisites
 
@@ -49,12 +135,12 @@ Create the following directory structure if it doesn't exist:
 .github/workflows/
 ```
 
-### Step 2: Create Robot Framework Workflow
+### Step 2: Understanding Your Current Workflow
 
-Create a file named `robot-tests.yml` in `.github/workflows/` with the following content:
+Your repository uses a Docker-based approach for running Robot Framework tests. The workflow file is located at `.github/workflows/main.yml`:
 
 ```yaml
-name: Robot Framework Tests
+name: Robot Framework Test
 
 on:
   push:
@@ -62,253 +148,506 @@ on:
   pull_request:
     branches: [ main ]
   workflow_dispatch:
-
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    
-    steps:
-    - name: Checkout repository
-      uses: actions/checkout@v3
-    
-    - name: Set up Python
-      uses: actions/setup-python@v4
-      with:
-        python-version: '3.10'
-    
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install -r requirements.txt
-    
-    - name: Run Robot Framework tests
-      run: |
-        robot --outputdir reports cicdtestrobotfw/
-    
-    - name: Upload test results
-      if: always()
-      uses: actions/upload-artifact@v3
-      with:
-        name: robot-framework-reports
-        path: reports/
-    
-    - name: Publish test report
-      if: always()
-      uses: joonvena/robotframework-reporter-action@v2.3
-      with:
-        report_path: reports/
-```
-
-### Step 3: Advanced Workflow with Browser Testing
-
-For Selenium-based tests, use this enhanced workflow:
-
-```yaml
-name: Robot Framework Tests with Selenium
-
-on:
-  push:
-    branches: [ main ]
-  pull_request:
-    branches: [ main ]
   schedule:
-    - cron: '0 0 * * *'  # Run daily at midnight
-  workflow_dispatch:
-
+    - cron: '0 18 * * *'  # Runs every day at 6:00 PM
+    
 jobs:
-  test:
+  robot-tests:
     runs-on: ubuntu-latest
     
     steps:
     - name: Checkout repository
-      uses: actions/checkout@v3
+      uses: actions/checkout@v4
     
-    - name: Set up Python
-      uses: actions/setup-python@v4
-      with:
-        python-version: '3.10'
+    - name: Build Docker image
+      run: docker build -t robot-tests:${{ github.sha }} .
     
-    - name: Install Chrome
-      uses: browser-actions/setup-chrome@latest
-    
-    - name: Install ChromeDriver
-      uses: nanasess/setup-chromedriver@v2
-    
-    - name: Install dependencies
+    - name: Run tests in Docker container
       run: |
-        python -m pip install --upgrade pip
-        pip install -r requirements.txt
+        docker run --rm \
+          -v ${{ github.workspace }}:/workspace \
+          --network host \
+          --shm-size=2gb \
+          robot-tests:${{ github.sha }} \
+          bash -c "
+            # Start web server in background
+            python -m http.server 8000 &
+            sleep 3
+            
+            # Run Robot Framework tests with Chrome options
+            cd cicdtestrobotfw
+            robot --variable BROWSER:headlesschrome --outputdir results regression/
+          "
+      continue-on-error: true
     
-    - name: Run Robot Framework tests
-      run: |
-        robot --outputdir reports \
-              --loglevel INFO \
-              --variable BROWSER:headlesschrome \
-              cicdtestrobotfw/
+    - name: Get current date
+      id: date
+      run: echo "TODAY=$(date +'%Y-%m-%d')" >> $GITHUB_OUTPUT
     
     - name: Upload test results
+      uses: actions/upload-artifact@v4
       if: always()
-      uses: actions/upload-artifact@v3
       with:
-        name: robot-framework-reports
-        path: reports/
-        retention-days: 30
-    
-    - name: Upload screenshots on failure
-      if: failure()
-      uses: actions/upload-artifact@v3
-      with:
-        name: failure-screenshots
-        path: reports/selenium-screenshot-*.png
-    
-    - name: Publish test report
-      if: always()
-      uses: joonvena/robotframework-reporter-action@v2.3
-      with:
-        report_path: reports/
+        name: robot-test-${{ steps.date.outputs.TODAY }}
+        path: cicdtestrobotfw/results/
 ```
+
+### Workflow Breakdown
+
+**Trigger Events:**
+- `push` to main branch: Runs on every commit
+- `pull_request` to main branch: Runs on PRs for validation
+- `workflow_dispatch`: Allows manual triggering from GitHub UI
+- `schedule`: Automatically runs daily at 6:00 PM UTC
+
+**Key Components:**
+
+1. **Docker Build**: Creates a Docker image tagged with the commit SHA for reproducibility
+2. **Test Execution**: Runs tests inside a Docker container with:
+   - Volume mounting for workspace access
+   - Host network mode for local server testing
+   - 2GB shared memory for Chrome browser
+3. **Web Server**: Starts a Python HTTP server on port 8000 for testing local HTML files
+4. **Test Results**: Uploads artifacts with date-stamped naming for easy tracking
+
+### Step 3: Dockerfile Configuration
+
+Your repository uses a Docker-based approach with the following `dockerfile`:
+
+```dockerfile
+FROM python:3.10.13-slim
+
+RUN apt-get update && apt-get install -y \
+    wget gnupg unzip \
+    && wget -q -O - https://dl-ssl.google.com/linux/linux_signing_key.pub | gpg --dearmor -o /usr/share/keyrings/google-chrome-keyring.gpg \
+    && echo "deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome-keyring.gpg] http://dl.google.com/linux/chrome/deb/ stable main" > /etc/apt/sources.list.d/google-chrome.list \
+    && apt-get update \
+    && apt-get install -y google-chrome-stable \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+WORKDIR /workspace
+CMD ["bash"]
+```
+
+**Dockerfile Breakdown:**
+
+1. **Base Image**: Uses Python 3.10.13-slim for a lightweight, stable environment
+2. **Chrome Installation**: 
+   - Installs Google Chrome Stable using official repository
+   - Uses proper GPG key handling for security
+   - Cleans up apt lists to reduce image size
+3. **Python Dependencies**: 
+   - Copies and installs requirements early for better Docker layer caching
+   - Uses `--no-cache-dir` to reduce image size
+4. **Working Directory**: Sets `/workspace` as the working directory (matches your workflow volume mount)
+5. **Default Command**: Uses `bash` allowing flexible command execution in your workflow
+
+**Key Features:**
+- ✅ Lightweight slim image reduces build time
+- ✅ Proper GPG key handling for Chrome installation
+- ✅ Layer caching optimization (requirements installed before copying all files)
+- ✅ Chrome automatically includes ChromeDriver in newer versions
+- ✅ Cleanup commands reduce final image size
 
 ## Configuration Options
 
 ### Trigger Events
 
-Control when tests run by modifying the `on:` section:
+Your workflow is configured with multiple trigger events:
 
 ```yaml
 on:
   push:
-    branches: [ main, develop ]
+    branches: [ main ]           # Runs on every push to main
   pull_request:
-    branches: [ main ]
+    branches: [ main ]           # Runs on PRs targeting main
   schedule:
-    - cron: '0 */6 * * *'  # Every 6 hours
-  workflow_dispatch:  # Manual trigger
+    - cron: '0 18 * * *'         # Runs daily at 6:00 PM UTC (2:00 AM Singapore time)
+  workflow_dispatch:              # Manual trigger from GitHub UI
 ```
+
+**To customize the schedule:**
+- `'0 18 * * *'` - 6:00 PM UTC daily
+- `'0 */6 * * *'` - Every 6 hours
+- `'0 9 * * 1-5'` - 9:00 AM UTC, Monday-Friday
+- Use [[crontab.guru](https://crontab.guru/)](https://crontab.guru) for help with cron expressions
 
 ### Test Execution Options
 
-Customize Robot Framework execution with various options:
+Your current workflow runs tests in the `regression/` folder within the Docker container. To customize test execution, modify the Robot Framework command in your workflow:
 
 ```bash
-robot --outputdir reports \
-      --loglevel DEBUG \
-      --include smoke \
-      --exclude wip \
-      --variable ENVIRONMENT:staging \
-      --variable BROWSER:headlesschrome \
-      cicdtestrobotfw/
+# Current command in your workflow
+robot --variable BROWSER:headlesschrome --outputdir results regression/
 ```
 
-Common options:
-- `--include tag`: Run tests with specific tags
-- `--exclude tag`: Skip tests with specific tags
-- `--variable NAME:value`: Set variable values
-- `--loglevel LEVEL`: Set log level (TRACE, DEBUG, INFO, WARN, ERROR)
-- `--suite suite`: Run specific test suite
-- `--test testname`: Run specific test
+**Customization Options:**
 
-### Parallel Test Execution
+```bash
+# Run specific test suites
+robot --variable BROWSER:headlesschrome --outputdir results regression/suite_name.robot
 
-For faster execution with multiple test suites:
+# Run tests with specific tags
+robot --include smoke --variable BROWSER:headlesschrome --outputdir results regression/
+
+# Exclude certain tests
+robot --exclude wip --variable BROWSER:headlesschrome --outputdir results regression/
+
+# Set log level
+robot --loglevel DEBUG --variable BROWSER:headlesschrome --outputdir results regression/
+
+# Run specific test cases
+robot --test "Test Case Name" --variable BROWSER:headlesschrome --outputdir results regression/
+
+# Multiple variables
+robot --variable BROWSER:headlesschrome \
+      --variable ENVIRONMENT:staging \
+      --variable TIMEOUT:30 \
+      --outputdir results regression/
+```
+
+**Modify your workflow to use these options:**
 
 ```yaml
-- name: Run Robot Framework tests in parallel
+- name: Run tests in Docker container
   run: |
-    pabot --processes 4 \
-          --outputdir reports \
-          cicdtestrobotfw/
+    docker run --rm \
+      -v ${{ github.workspace }}:/workspace \
+      --network host \
+      --shm-size=2gb \
+      robot-tests:${{ github.sha }} \
+      bash -c "
+        python -m http.server 8000 &
+        sleep 3
+        cd cicdtestrobotfw
+        robot --include smoke \
+              --loglevel INFO \
+              --variable BROWSER:headlesschrome \
+              --outputdir results regression/
+      "
 ```
 
-Ensure `robotframework-pabot` is in your `requirements.txt`.
+### Docker Container Configuration
+
+Your workflow uses Docker with specific configurations for optimal test execution:
+
+```yaml
+docker run --rm \
+  -v ${{ github.workspace }}:/workspace \    # Mount workspace for file access
+  --network host \                           # Use host network for local server access
+  --shm-size=2gb \                          # Increase shared memory for Chrome
+  robot-tests:${{ github.sha }}             # Use commit-specific image tag
+```
+
+**Key Parameters:**
+- `--rm`: Automatically remove container after execution
+- `-v`: Volume mount for accessing test files and saving results
+- `--network host`: Allows container to access services on localhost:8000
+- `--shm-size=2gb`: Prevents Chrome crashes due to insufficient shared memory
+
+**To add environment variables:**
+
+```yaml
+docker run --rm \
+  -v ${{ github.workspace }}:/workspace \
+  --network host \
+  --shm-size=2gb \
+  -e TEST_ENV=staging \
+  -e API_KEY=${{ secrets.API_KEY }} \
+  robot-tests:${{ github.sha }}
+```
 
 ## Viewing Test Results
 
 ### Accessing Reports
 
-After workflow execution:
+Your workflow automatically uploads test results with date-stamped artifacts:
 
 1. Go to the **Actions** tab in your GitHub repository
-2. Click on the latest workflow run
-3. Scroll to **Artifacts** section
-4. Download `robot-framework-reports`
-5. Open `report.html` in a browser
+2. Click on the latest "Robot Framework Test" workflow run
+3. Scroll to the **Artifacts** section at the bottom
+4. Download the artifact named `robot-test-YYYY-MM-DD` (e.g., `robot-test-2025-10-06`)
+5. Extract the ZIP file
+6. Open `report.html` in your browser to view the test report
 
-### GitHub Pages (Optional)
-
-Publish reports to GitHub Pages for easy access:
-
-```yaml
-- name: Deploy to GitHub Pages
-  if: always()
-  uses: peaceiris/actions-gh-pages@v3
-  with:
-    github_token: ${{ secrets.GITHUB_TOKEN }}
-    publish_dir: ./reports
-    destination_dir: test-reports
+**Artifact Structure:**
+```
+robot-test-2025-10-06/
+├── report.html      # Main test report with pass/fail status
+├── log.html         # Detailed execution log with keywords
+└── output.xml       # Machine-readable test results
 ```
 
-Access at: `https://<username>.github.io/<repository>/test-reports/report.html`
+### Understanding the Date-Stamped Naming
+
+Your workflow uses a smart naming convention:
+
+```yaml
+- name: Get current date
+  id: date
+  run: echo "TODAY=$(date +'%Y-%m-%d')" >> $GITHUB_OUTPUT
+
+- name: Upload test results
+  uses: actions/upload-artifact@v4
+  if: always()
+  with:
+    name: robot-test-${{ steps.date.outputs.TODAY }}
+    path: cicdtestrobotfw/results/
+```
+
+This ensures:
+- Easy identification of when tests were run
+- Multiple test runs on the same day will overwrite (preventing clutter)
+- Quick access to specific date's results
+
+### Artifact Retention
+
+By default, GitHub Actions keeps artifacts for 90 days. To customize:
+
+```yaml
+- name: Upload test results
+  uses: actions/upload-artifact@v4
+  if: always()
+  with:
+    name: robot-test-${{ steps.date.outputs.TODAY }}
+    path: cicdtestrobotfw/results/
+    retention-days: 30  # Keep for 30 days
+```
 
 ## Best Practices
 
-### 1. Requirements Management
+### 1. Dockerfile Optimization
 
-Keep your `requirements.txt` updated and specific:
+Your current Dockerfile is already well-optimized! Here are some additional improvements you can consider:
 
-```txt
-robotframework==6.1.1
-robotframework-seleniumlibrary==6.1.0
-robotframework-browser==17.5.0
-robotframework-requests==0.9.5
-robotframework-pabot==2.16.0
-selenium==4.15.0
+**Current Dockerfile (Optimized):**
+```dockerfile
+FROM python:3.10.13-slim
+
+RUN apt-get update && apt-get install -y \
+    wget gnupg unzip \
+    && wget -q -O - https://dl-ssl.google.com/linux/linux_signing_key.pub | gpg --dearmor -o /usr/share/keyrings/google-chrome-keyring.gpg \
+    && echo "deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome-keyring.gpg] http://dl.google.com/linux/chrome/deb/ stable main" > /etc/apt/sources.list.d/google-chrome.list \
+    && apt-get update \
+    && apt-get install -y google-chrome-stable \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+WORKDIR /workspace
+CMD ["bash"]
 ```
 
-### 2. Test Organization
+**Optional Enhancements:**
 
-Structure tests with tags for better CI/CD control:
+```dockerfile
+FROM python:3.10.13-slim
+
+# Add labels for better image management
+LABEL maintainer="your-email@example.com"
+LABEL description="Robot Framework test environment with Chrome"
+LABEL version="1.0"
+
+# Install Chrome and dependencies in a single layer
+RUN apt-get update && apt-get install -y \
+    wget gnupg unzip \
+    && wget -q -O - https://dl-ssl.google.com/linux/linux_signing_key.pub | gpg --dearmor -o /usr/share/keyrings/google-chrome-keyring.gpg \
+    && echo "deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome-keyring.gpg] http://dl.google.com/linux/chrome/deb/ stable main" > /etc/apt/sources.list.d/google-chrome.list \
+    && apt-get update \
+    && apt-get install -y google-chrome-stable \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy only requirements first for better caching
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Set working directory
+WORKDIR /workspace
+
+# Optional: Set environment variables
+ENV PYTHONUNBUFFERED=1
+ENV ROBOT_OPTIONS="--loglevel INFO"
+
+CMD ["bash"]
+```
+
+**Why Your Dockerfile Works Well:**
+- Uses specific Python version (3.10.13) for reproducibility
+- Combines RUN commands to reduce layers
+- Installs Chrome using modern GPG keyring method
+- Removes apt lists to keep image small
+- Leverages Docker layer caching by copying requirements.txt first
+- Flexible CMD allows workflow to execute custom commands
+
+### 2. Test Organization with Tags
+
+Structure your tests with tags to control execution in CI/CD:
 
 ```robot
 *** Settings ***
-Documentation    Test suite for login functionality
+Documentation    Regression test suite for login functionality
+Library          SeleniumLibrary
+
+*** Variables ***
+${URL}           http://localhost:8000
+${BROWSER}       headlesschrome
 
 *** Test Cases ***
 Valid Login Test
-    [Tags]    smoke    critical
+    [Tags]    smoke    critical    regression
+    [Documentation]    Test successful login with valid credentials
+    Open Browser    ${URL}/index.html    ${BROWSER}
     # test steps
+    Close Browser
 
 Invalid Password Test
-    [Tags]    regression
+    [Tags]    regression    negative
+    [Documentation]    Test login failure with invalid password
+    Open Browser    ${URL}/index.html    ${BROWSER}
     # test steps
+    Close Browser
+
+UI Layout Test
+    [Tags]    ui    regression
+    [Documentation]    Verify UI elements are displayed correctly
+    Open Browser    ${URL}/index.html    ${BROWSER}
+    # test steps
+    Close Browser
 ```
 
-### 3. Environment Variables
-
-Use GitHub Secrets for sensitive data:
+**Run specific tags in your workflow:**
 
 ```yaml
-- name: Run tests
+# Run only smoke tests
+robot --include smoke --variable BROWSER:headlesschrome --outputdir results regression/
+
+# Run critical and smoke tests
+robot --include criticalORsmoke --variable BROWSER:headlesschrome --outputdir results regression/
+
+# Run everything except UI tests
+robot --exclude ui --variable BROWSER:headlesschrome --outputdir results regression/
+```
+
+### 3. Environment Variables and Secrets
+
+Use GitHub Secrets for sensitive data in your Docker-based workflow:
+
+**Step 1: Add secrets to GitHub**
+1. Go to Settings → Secrets and variables → Actions
+2. Click "New repository secret"
+3. Add secrets like `TEST_USERNAME`, `TEST_PASSWORD`, `API_KEY`
+
+**Step 2: Pass secrets to Docker container:**
+
+```yaml
+- name: Run tests in Docker container
   env:
-    USERNAME: ${{ secrets.TEST_USERNAME }}
-    PASSWORD: ${{ secrets.TEST_PASSWORD }}
+    TEST_USERNAME: ${{ secrets.TEST_USERNAME }}
+    TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
+    API_KEY: ${{ secrets.API_KEY }}
   run: |
-    robot --variable USERNAME:${USERNAME} \
-          --variable PASSWORD:${PASSWORD} \
-          cicdtestrobotfw/
+    docker run --rm \
+      -v ${{ github.workspace }}:/workspace \
+      --network host \
+      --shm-size=2gb \
+      -e TEST_USERNAME="${TEST_USERNAME}" \
+      -e TEST_PASSWORD="${TEST_PASSWORD}" \
+      -e API_KEY="${API_KEY}" \
+      robot-tests:${{ github.sha }} \
+      bash -c "
+        python -m http.server 8000 &
+        sleep 3
+        cd cicdtestrobotfw
+        robot --variable BROWSER:headlesschrome \
+              --variable USERNAME:${TEST_USERNAME} \
+              --variable PASSWORD:${TEST_PASSWORD} \
+              --outputdir results regression/
+      "
 ```
 
-### 4. Notifications
+**Step 3: Use variables in Robot Framework:**
 
-Add Slack or email notifications on test failure:
+```robot
+*** Settings ***
+Library    SeleniumLibrary
+
+*** Variables ***
+${URL}         http://localhost:8000
+${USERNAME}    %{TEST_USERNAME}
+${PASSWORD}    %{TEST_PASSWORD}
+
+*** Test Cases ***
+Login Test
+    Open Browser    ${URL}/index.html    headlesschrome
+    Input Text      id:username    ${USERNAME}
+    Input Text      id:password    ${PASSWORD}
+    Click Button    id:login
+    Close Browser
+```
+
+### 4. Notifications on Test Failure
+
+Add Slack notifications to your workflow:
 
 ```yaml
-- name: Notify on failure
-  if: failure()
-  uses: 8398a7/action-slack@v3
+- name: Upload test results
+  uses: actions/upload-artifact@v4
+  if: always()
   with:
-    status: ${{ job.status }}
-    text: 'Robot Framework tests failed!'
-    webhook_url: ${{ secrets.SLACK_WEBHOOK }}
+    name: robot-test-${{ steps.date.outputs.TODAY }}
+    path: cicdtestrobotfw/results/
+
+- name: Check test results
+  id: test-results
+  run: |
+    if grep -q '"fail": 0' cicdtestrobotfw/results/output.xml; then
+      echo "status=success" >> $GITHUB_OUTPUT
+    else
+      echo "status=failure" >> $GITHUB_OUTPUT
+    fi
+
+- name: Notify Slack on failure
+  if: steps.test-results.outputs.status == 'failure'
+  uses: slackapi/slack-github-action@v1.24.0
+  with:
+    payload: |
+      {
+        "text": "🔴 Robot Framework Tests Failed",
+        "blocks": [
+          {
+            "type": "section",
+            "text": {
+              "type": "mrkdwn",
+              "text": "*Robot Framework Tests Failed*\n<${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|View Results>"
+            }
+          }
+        ]
+      }
+  env:
+    SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+```
+
+**Email notifications:**
+
+```yaml
+- name: Send email on failure
+  if: failure()
+  uses: dawidd6/action-send-mail@v3
+  with:
+    server_address: smtp.gmail.com
+    server_port: 465
+    username: ${{ secrets.EMAIL_USERNAME }}
+    password: ${{ secrets.EMAIL_PASSWORD }}
+    subject: "Robot Framework Tests Failed - ${{ github.repository }}"
+    body: |
+      Test run failed for commit ${{ github.sha }}
+      View results: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    to: your-team@example.com
+    from: CI/CD Pipeline
 ```
 
 ### 5. Matrix Testing
